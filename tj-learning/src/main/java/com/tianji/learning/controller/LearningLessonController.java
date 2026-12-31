@@ -34,4 +34,10 @@ public class LearningLessonController {
         return lessonService.queryMyLessons(query);
     }
 
+    @GetMapping("/now")
+    @ApiOperation("查询我正在学习的课程")
+    public LearningLessonVO queryMyCurrentLesson() {
+        return lessonService.queryMyCurrentLesson();
+    }
+
 }
