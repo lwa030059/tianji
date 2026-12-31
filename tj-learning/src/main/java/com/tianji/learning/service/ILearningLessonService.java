@@ -23,4 +23,6 @@ public interface ILearningLessonService extends IService<LearningLesson> {
     PageDTO<LearningLessonVO> queryMyLessons(PageQuery query);
 
     LearningLessonVO queryMyCurrentLesson();
+
+    LearningLesson queryByUserAndCourseId(Long userId, Long courseId);
 }
