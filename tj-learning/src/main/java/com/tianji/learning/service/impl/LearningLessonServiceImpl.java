@@ -12,18 +12,22 @@ import com.tianji.api.dto.course.CourseSimpleInfoDTO;
 import com.tianji.common.domain.dto.PageDTO;
 import com.tianji.common.domain.query.PageQuery;
 import com.tianji.common.exceptions.BadRequestException;
-import com.tianji.common.utils.BeanUtils;
-import com.tianji.common.utils.CollUtils;
-import com.tianji.common.utils.UserContext;
+import com.tianji.common.utils.*;
 import com.tianji.learning.domain.po.LearningLesson;
+import com.tianji.learning.domain.po.LearningRecord;
 import com.tianji.learning.domain.vo.LearningLessonVO;
+import com.tianji.learning.domain.vo.LearningPlanPageVO;
+import com.tianji.learning.domain.vo.LearningPlanVO;
 import com.tianji.learning.enums.LessonStatus;
+import com.tianji.learning.enums.PlanStatus;
 import com.tianji.learning.mapper.LearningLessonMapper;
+import com.tianji.learning.mapper.LearningRecordMapper;
 import com.tianji.learning.service.ILearningLessonService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,6 +52,8 @@ public class LearningLessonServiceImpl extends ServiceImpl<LearningLessonMapper,
     private final CourseClient courseClient;
 
     private final CatalogueClient catalogueClient;
+
+    private final LearningRecordMapper recordMapper;
 
     @Override
     public void addUserLessons(Long userId, List<Long> courseIds) {
@@ -176,6 +182,88 @@ public class LearningLessonServiceImpl extends ServiceImpl<LearningLessonMapper,
                 .eq(LearningLesson::getUserId, userId)
                 .eq(LearningLesson::getCourseId, courseId);
         return queryWrapper;
+    }
+
+    @Override
+    public void createLearningPlan(Long courseId, Integer freq) {
+        // 1.获取当前登录的用户
+        Long userId = UserContext.getUser();
+        // 2.查询课表中的指定课程有关的数据
+        LearningLesson lesson = queryByUserAndCourseId(userId, courseId);
+        AssertUtils.isNotNull(lesson, "课程信息不存在！");
+        // 3.修改数据
+        LearningLesson l = new LearningLesson();
+        l.setId(lesson.getId());
+        l.setWeekFreq(freq);
+        if(lesson.getPlanStatus() == PlanStatus.NO_PLAN) {
+            l.setPlanStatus(PlanStatus.PLAN_RUNNING);
+        }
+        updateById(l);
+    }
+
+    // 版本2，不分页，stream流统计
+    @Override
+    public LearningPlanPageVO queryMyPlans(PageQuery query) {
+        LearningPlanPageVO result = new LearningPlanPageVO();
+        // 1.获取当前登录用户
+        Long userId = UserContext.getUser();
+        // 2.获取本周起始时间
+        LocalDate now = LocalDate.now();
+        LocalDateTime begin = DateUtils.getWeekBeginTime(now);
+        LocalDateTime end = DateUtils.getWeekEndTime(now);
+        // 3.查询本周计划学习的所有课程，满足三个条件：属于当前用户、有学习计划、学习中
+        List<LearningLesson> lessons = lambdaQuery()
+                .eq(LearningLesson::getUserId, userId)
+                .eq(LearningLesson::getPlanStatus, PlanStatus.PLAN_RUNNING)
+                .in(LearningLesson::getStatus, LessonStatus.NOT_BEGIN, LessonStatus.LEARNING)
+                .list();
+        if (CollUtils.isEmpty(lessons)) {
+            return null;
+        }
+        // 4.统计当前用户每个课程的已学习小节数量
+        List<LearningRecord> learnedRecords = recordMapper.selectList(new QueryWrapper<LearningRecord>().lambda()
+                .eq(LearningRecord::getUserId, userId)
+                .eq(LearningRecord::getFinished, true)
+                .gt(LearningRecord::getFinishTime, begin)
+                .lt(LearningRecord::getFinishTime, end)
+        );
+        Map<Long, Long> countMap = learnedRecords.stream()
+                .collect(Collectors.groupingBy(LearningRecord::getLessonId, Collectors.counting()));
+
+        // 5.查询总的统计数据
+        // 5.1.本周总的已学习小节数量
+        int weekFinished = learnedRecords.size();
+        result.setWeekFinished(weekFinished);
+        // 5.2.本周总的计划学习小节数量
+        int weekTotalPlan = lessons.stream().mapToInt(LearningLesson::getWeekFreq).sum();
+        result.setWeekTotalPlan(weekTotalPlan);
+        // TODO 5.3.本周学习积分
+
+        // 6.处理分页数据
+        // 6.1.分页查询课表信息以及学习计划信息
+        Page<LearningLesson> p = new Page<>(query.getPageNo(), query.getPageSize(), lessons.size());
+        List<LearningLesson> records = CollUtils.sub(lessons, query.from(), query.from() + query.getPageSize());
+        if (CollUtils.isEmpty(records)) {
+            return result;
+        }
+        // 6.2.查询课表对应的课程信息
+        Map<Long, CourseSimpleInfoDTO> cMap = queryCourseSimpleInfoList(records);
+        // 6.3.组装数据VO
+        List<LearningPlanVO> voList = new ArrayList<>(records.size());
+        for (LearningLesson r : records) {
+            // 6.4.1.拷贝基础属性到vo
+            LearningPlanVO vo = BeanUtils.copyBean(r, LearningPlanVO.class);
+            // 6.4.2.填充课程详细信息
+            CourseSimpleInfoDTO cInfo = cMap.get(r.getCourseId());
+            if (cInfo != null) {
+                vo.setCourseName(cInfo.getName());
+                vo.setSections(cInfo.getSectionNum());
+            }
+            // 6.4.3.每个课程的本周已学习小节数量
+            vo.setWeekLearnedSections(countMap.getOrDefault(r.getId(), 0L).intValue());
+            voList.add(vo);
+        }
+        return result.pageInfo(p.getTotal(), p.getPages(), voList);
     }
 
 }
